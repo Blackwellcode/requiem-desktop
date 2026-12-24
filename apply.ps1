@@ -11,6 +11,7 @@
 #
 # Before changing Rainmeter.ini a timestamped backup is written next to it:
 #   %APPDATA%\Rainmeter\Rainmeter.ini.requiem-<yyyyMMdd_HHmmss>.bak
+# A different Requiem.ini in the skin folder is backed up to the same place.
 # ==============================================================================
 [CmdletBinding(SupportsShouldProcess)]
 param(
@@ -82,6 +83,11 @@ $skinFile = Join-Path $skinDir 'Requiem.ini'
 if ($PSCmdlet.ShouldProcess($skinFile, 'Write skin (UTF-16 LE)')) {
     New-Item -ItemType Directory -Force $skinDir -Confirm:$false | Out-Null
     $content = Get-Content -Raw -Encoding UTF8 $SkinSrc
+    if ((Test-Path $skinFile) -and [System.IO.File]::ReadAllText($skinFile) -cne $content) {
+        $skinBackup = Join-Path (Split-Path $RmIni) "Requiem.ini.requiem-$(Get-Date -Format 'yyyyMMdd_HHmmss').bak"
+        Copy-Item $skinFile $skinBackup -Confirm:$false
+        Write-Host "  -> backup: $skinBackup" -ForegroundColor DarkGray
+    }
     [System.IO.File]::WriteAllText($skinFile, $content, [System.Text.Encoding]::Unicode)
 }
 
