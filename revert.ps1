@@ -240,11 +240,14 @@ if ($rmBackupPath -and (Test-Path $rmBackupPath)) {
         $iniIsOriginal = (($revertedLines -join "`n") -ceq (($backupLines -join "`n").TrimEnd("`n")))
     }
 }
+# Without protocol the layout is the only sign that Rainmeter.ini is still changed; a later run
+# for steps declined earlier must not put old settings over newer ones.
+if (-not $state -and -not $hasRequiemLayout -and (Test-Path $RmIni)) { $iniNeedsRestore = $false }
 $showIcons = if ($state) { [bool](Get-StateValue $state 'DesktopIconsHidden' $true) } else { $true }
 
 # Without protocol, layout and generated skin there is nothing to undo. Stop here, so a
 # second run neither stops Rainmeter nor puts an old backup over newer settings.
-if (-not $state -and -not $hasRequiemLayout -and ($skinAction -eq 'none')) {
+if (-not $state -and -not $hasRequiemLayout -and ($skinAction -eq 'none') -and -not $autostartProven) {
     Write-Host 'No state protocol and no Requiem layout found (not installed, or already reverted). Nothing to do.' -ForegroundColor DarkGray
     Show-ManualSteps
     return
@@ -354,6 +357,7 @@ if ($autostartUserModified) {
 if ($script:declined -and -not $WhatIfPreference) {
     # Not recorded as reverted: the protocol still holds the original state for the remaining steps.
     Write-Host '  -> some steps were declined; run revert.ps1 again to undo the rest' -ForegroundColor DarkYellow
+    if (-not $state) { Write-Host '     (declined desktop icons: run toggle-desktop-icons.ps1 -Show)' -ForegroundColor DarkYellow }
 } elseif ($state) {
     $state.RevertedUtc = Get-Date -Format 'yyyy-MM-ddTHH:mm:ss'
     if ($PSCmdlet.ShouldProcess($StatePath, 'Record revert in state protocol') -or (Set-Declined)) {

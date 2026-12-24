@@ -232,8 +232,9 @@ if (-not $priorState -and -not $revertedBefore -and ($lines -contains "[$Config]
 $skinBackupRecorded = Get-StateValue $priorState 'SkinBackup' $skinBackupDefault
 $rmBackupRecorded = Get-StateValue $priorState 'RainmeterIniBackup' $rmBackupDefault
 $autostartExistedBefore = [bool](Get-StateValue $priorState 'AutostartExistedBefore' $autostartDefault)
-# revert.ps1 may judge a shortcut without recorded hash by its target only if apply.ps1 was about to create one.
-$autostartPlanned = [bool]((Get-StateValue $priorState 'AutostartPlanned' $false) -or (-not $NoAutostart -and -not (Test-Path $autostartPathResolved)))
+# Set right before the shortcut is written (step 5), so that revert.ps1 may judge a shortcut without
+# recorded hash by its target only if this script was interrupted while creating it.
+$autostartPlanned = [bool]((Get-StateValue $priorState 'AutostartPlanned' $false) -and (Test-Path $autostartPathResolved))
 $iconsHiddenPlanned = [bool]((Get-StateValue $priorState 'DesktopIconsHidden' $false) -or $iconsHiddenDefault)
 foreach ($entry in @(Get-StateValue $priorState 'UnloadedSkins' @())) { if ($entry) { $unloaded[[string]$entry.Section] = [string]$entry.Active } }
 if (-not $KeepOtherSkins) {
@@ -381,12 +382,12 @@ if (-not $NoAutostart) {
         $sc = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
         $sc.TargetPath = $RmExe
         $sc.WorkingDirectory = Split-Path $RmExe
+        $stateData.AutostartPlanned = $true
+        [System.IO.File]::WriteAllText($StatePath, (($stateData | ConvertTo-Json -Depth 5) + "`n"), $utf8NoBom)
         $sc.Save()
         $stateData.AutostartHash = Get-RequiemFileHash $lnk
         [System.IO.File]::WriteAllText($StatePath, (($stateData | ConvertTo-Json -Depth 5) + "`n"), $utf8NoBom)
         Write-Host "  -> autostart created: $lnk" -ForegroundColor DarkGray
-    } else {
-        $stateData.AutostartPlanned = $false
     }
 }
 

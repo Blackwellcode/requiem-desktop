@@ -15,7 +15,9 @@
 #  10. Autostart shortcut of 1.1.0: ours is removed, a foreign one stays.
 #  11. A missing recorded backup is reported by apply.
 #  12. A shortcut the user made after apply -NoAutostart stays.
-#  13. Steps declined with -Confirm leave the revert open for a later run.
+#      Also after an interrupted apply before it.
+#  13. Steps declined with -Confirm leave the revert open for a later run,
+#      also for installs without a state protocol.
 # ==============================================================================
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path $PSScriptRoot -Parent
@@ -314,6 +316,30 @@ try {
     Assert-True (Test-Path $t.Lnk) 'no autostart: shortcut made by the user is kept'
     Assert-True (([System.IO.File]::ReadAllText($t.RmIni)) -eq $t.OrigRmText) 'no autostart: Rainmeter.ini restored'
 
+    # An apply that stops half-way must not mark the shortcut as its own for later runs.
+    $t = New-FakeTree 'interrupted-noauto'
+    $handle = [System.IO.File]::Open($t.TerminalPath, 'Create', 'ReadWrite', 'None')
+    try { $r = Invoke-ApplyTree $t $null } finally { $handle.Dispose() }
+    Remove-Item $t.TerminalPath -Force
+    Assert-True ($r.ExitCode -ne 0 -and -not (Test-Path $t.Lnk)) 'interrupted, no autostart: first apply fails before the shortcut'
+    $r = Invoke-Script 'apply.ps1' @('-RainmeterIniPath', $t.RmIni, '-SkinRootPath', $t.SkinRoot, '-StartupPath', $t.Startup,
+        '-StatePath', $t.StatePath, '-PromptPath', $t.PromptPath, '-TerminalPath', $t.TerminalPath, '-WindhawkPath', $t.WindhawkPath,
+        '-RainmeterExePath', $t.RmExe, '-SkipRainmeterProcess', '-SkipExplorer', '-NoAutostart')
+    Assert-True ($r.ExitCode -eq 0) "interrupted, no autostart: second apply exit 0 ($($r.Output))"
+    New-TestShortcut $t.Lnk $t.RmExe
+    $r = Invoke-RevertTree $t
+    Assert-True ($r.ExitCode -eq 0 -and (Test-Path $t.Lnk)) "interrupted, no autostart: shortcut made by the user is kept ($($r.Output))"
+
+    # Interrupted between writing the shortcut and recording its hash: the shortcut is ours.
+    $t = New-FakeTree 'interrupted-hash'
+    $r = Invoke-ApplyTree $t $null
+    $st = Get-Content -Raw -Encoding UTF8 $t.StatePath | ConvertFrom-Json
+    Assert-True ($st.AutostartPlanned -and $st.AutostartHash) 'interrupted hash: apply records plan and hash'
+    $st.AutostartHash = $null
+    [System.IO.File]::WriteAllText($t.StatePath, ($st | ConvertTo-Json -Depth 5))
+    $r = Invoke-RevertTree $t
+    Assert-True ($r.ExitCode -eq 0 -and -not (Test-Path $t.Lnk)) "interrupted hash: shortcut removed ($($r.Output))"
+
     # --- 13. Declined steps ---------------------------------------------------------------
     $t = New-FakeTree 'declined'
     $r = Invoke-ApplyTree $t $null
@@ -329,6 +355,16 @@ try {
     $r = Invoke-RevertTree $t
     Assert-True ($r.ExitCode -eq 0 -and $r.Output -notmatch 'already reverted') "declined: later run undoes the rest ($($r.Output))"
     Assert-True (([System.IO.File]::ReadAllText($t.RmIni)) -eq $t.OrigRmText -and -not (Test-Path $t.Lnk)) 'declined: prior state restored'
+
+    # Without protocol: only the shortcut is left from the first run, the second one still removes it.
+    $t = New-FakeTree 'declined-legacy'
+    Set-UnicodeText "$($t.RmIni).requiem-$(Get-Date -Format 'yyyyMMdd_HHmmss').bak" $t.OrigRmText
+    $newerIni = $t.OrigRmText.Replace('Active=1', 'Active=0')
+    Set-UnicodeText $t.RmIni $newerIni
+    New-TestShortcut $t.Lnk $t.RmExe
+    $r = Invoke-RevertTree $t
+    Assert-True ($r.ExitCode -eq 0 -and -not (Test-Path $t.Lnk)) "declined, no protocol: later run removes the shortcut ($($r.Output))"
+    Assert-True (([System.IO.File]::ReadAllText($t.RmIni)) -eq $newerIni) 'declined, no protocol: newer Rainmeter.ini is left alone'
 } finally {
     if (Test-Path $TestBase) { Remove-Item $TestBase -Recurse -Force -ErrorAction SilentlyContinue }
     $parent = Split-Path $TestBase -Parent
