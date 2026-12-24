@@ -232,6 +232,8 @@ if (-not $priorState -and -not $revertedBefore -and ($lines -contains "[$Config]
 $skinBackupRecorded = Get-StateValue $priorState 'SkinBackup' $skinBackupDefault
 $rmBackupRecorded = Get-StateValue $priorState 'RainmeterIniBackup' $rmBackupDefault
 $autostartExistedBefore = [bool](Get-StateValue $priorState 'AutostartExistedBefore' $autostartDefault)
+# revert.ps1 may judge a shortcut without recorded hash by its target only if apply.ps1 was about to create one.
+$autostartPlanned = [bool]((Get-StateValue $priorState 'AutostartPlanned' $false) -or (-not $NoAutostart -and -not (Test-Path $autostartPathResolved)))
 $iconsHiddenPlanned = [bool]((Get-StateValue $priorState 'DesktopIconsHidden' $false) -or $iconsHiddenDefault)
 foreach ($entry in @(Get-StateValue $priorState 'UnloadedSkins' @())) { if ($entry) { $unloaded[[string]$entry.Section] = [string]$entry.Active } }
 if (-not $KeepOtherSkins) {
@@ -271,6 +273,7 @@ $stateData = [ordered]@{
     AutostartPath           = $autostartPathResolved
     AutostartExistedBefore  = $autostartExistedBefore
     AutostartHash           = $(if ($legacyAutostart) { Get-RequiemFileHash $autostartPathResolved } else { Get-StateValue $priorState 'AutostartHash' $null })
+    AutostartPlanned        = $autostartPlanned
     DesktopIconsHidden      = $iconsHiddenPlanned
     RevertedUtc             = $null
 }
@@ -380,7 +383,10 @@ if (-not $NoAutostart) {
         $sc.WorkingDirectory = Split-Path $RmExe
         $sc.Save()
         $stateData.AutostartHash = Get-RequiemFileHash $lnk
+        [System.IO.File]::WriteAllText($StatePath, (($stateData | ConvertTo-Json -Depth 5) + "`n"), $utf8NoBom)
         Write-Host "  -> autostart created: $lnk" -ForegroundColor DarkGray
+    } else {
+        $stateData.AutostartPlanned = $false
     }
 }
 

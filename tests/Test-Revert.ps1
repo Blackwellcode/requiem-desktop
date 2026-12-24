@@ -14,6 +14,8 @@
 #   9. Reinstall from the package after a revert does not reuse old backups.
 #  10. Autostart shortcut of 1.1.0: ours is removed, a foreign one stays.
 #  11. A missing recorded backup is reported by apply.
+#  12. A shortcut the user made after apply -NoAutostart stays.
+#  13. Steps declined with -Confirm leave the revert open for a later run.
 # ==============================================================================
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path $PSScriptRoot -Parent
@@ -299,6 +301,34 @@ try {
     Start-Sleep -Seconds 1   # a new time stamp, so the next backup gets another name
     $r = Invoke-ApplyTree $t 'Aurelia'
     Assert-True ($r.ExitCode -eq 0 -and $r.Output -match 'WARNING.*missing') "warn: apply reports the missing backup ($($r.Output))"
+
+    # --- 12. Own shortcut after apply -NoAutostart ----------------------------------------
+    $t = New-FakeTree 'no-autostart'
+    $r = Invoke-Script 'apply.ps1' @('-RainmeterIniPath', $t.RmIni, '-SkinRootPath', $t.SkinRoot, '-StartupPath', $t.Startup,
+        '-StatePath', $t.StatePath, '-PromptPath', $t.PromptPath, '-TerminalPath', $t.TerminalPath, '-WindhawkPath', $t.WindhawkPath,
+        '-RainmeterExePath', $t.RmExe, '-SkipRainmeterProcess', '-SkipExplorer', '-NoAutostart')
+    Assert-True ($r.ExitCode -eq 0 -and -not (Test-Path $t.Lnk)) "no autostart: apply creates no shortcut ($($r.Output))"
+    New-TestShortcut $t.Lnk $t.RmExe
+    $r = Invoke-RevertTree $t
+    Assert-True ($r.ExitCode -eq 0) "no autostart: revert exit 0 ($($r.Output))"
+    Assert-True (Test-Path $t.Lnk) 'no autostart: shortcut made by the user is kept'
+    Assert-True (([System.IO.File]::ReadAllText($t.RmIni)) -eq $t.OrigRmText) 'no autostart: Rainmeter.ini restored'
+
+    # --- 13. Declined steps ---------------------------------------------------------------
+    $t = New-FakeTree 'declined'
+    $r = Invoke-ApplyTree $t $null
+    $answers = Join-Path $t.Dir 'answers.txt'
+    [System.IO.File]::WriteAllText($answers, ("n`r`n" * 20))
+    $command = '"{0}" -NoProfile -File "{1}" -RainmeterIniPath "{2}" -SkinRootPath "{3}" -StartupPath "{4}" -StatePath "{5}" -SkipRainmeterProcess -SkipExplorer -Confirm < "{6}"' -f
+        $Exe, (Join-Path $Root 'revert.ps1'), $t.RmIni, $t.SkinRoot, $t.Startup, $t.StatePath, $answers
+    $declinedOut = (& $env:ComSpec /d /s /c "`"$command`"" 2>&1 | Out-String)
+    Assert-True ($LASTEXITCODE -eq 0 -and $declinedOut -match 'steps were declined') "declined: revert says that steps are left ($declinedOut)"
+    $st = Get-Content -Raw -Encoding UTF8 $t.StatePath | ConvertFrom-Json
+    Assert-True (-not $st.RevertedUtc) 'declined: revert is not recorded as done'
+    Assert-True ((Test-Path $t.Lnk) -and ([System.IO.File]::ReadAllText($t.RmIni) -match '\[Requiem\]')) 'declined: nothing was changed'
+    $r = Invoke-RevertTree $t
+    Assert-True ($r.ExitCode -eq 0 -and $r.Output -notmatch 'already reverted') "declined: later run undoes the rest ($($r.Output))"
+    Assert-True (([System.IO.File]::ReadAllText($t.RmIni)) -eq $t.OrigRmText -and -not (Test-Path $t.Lnk)) 'declined: prior state restored'
 } finally {
     if (Test-Path $TestBase) { Remove-Item $TestBase -Recurse -Force -ErrorAction SilentlyContinue }
     $parent = Split-Path $TestBase -Parent

@@ -28,7 +28,8 @@
 #     by marker and hash checks plus the oldest *.requiem-*.bak files; the
 #     script reports what it cannot prove instead of deleting it.
 #   - Running revert.ps1 twice is safe: the second run reports that the
-#     revert already happened and changes nothing.
+#     revert already happened and changes nothing. If you decline steps with
+#     -Confirm, the revert stays open and a later run undoes the rest.
 #
 #   -SkipExplorer          Do not show the desktop icons again.
 #   -SkipRainmeterProcess  Do not stop Rainmeter (tests / headless use).
@@ -97,6 +98,13 @@ function Get-RequiemFileHash {
     } finally {
         $sha.Dispose()
     }
+}
+
+$script:declined = $false
+function Set-Declined {
+    # Only reached when ShouldProcess said no; returns $false so the step is skipped.
+    $script:declined = $true
+    return $false
 }
 
 function Show-ManualSteps {
@@ -204,8 +212,8 @@ if ($autostartExists -and -not $autostartExistedBefore) {
         if ($null -eq $autostartHashNow) { $autostartHashUnreadable = $true }
         else { $autostartProven = ($autostartHashNow -eq $recordedHash.ToLowerInvariant()) }
     } elseif ($state) {
-        # apply.ps1 was interrupted after creating the shortcut: none existed before, so the target decides.
-        $autostartProven = Test-RainmeterShortcut $autostartPathResolved
+        # apply.ps1 was interrupted while creating the shortcut: none existed before, so the target decides.
+        $autostartProven = [bool](Get-StateValue $state 'AutostartPlanned' $false) -and (Test-RainmeterShortcut $autostartPathResolved)
     } else {
         $autostartProven = Test-LegacyAutostart $autostartPathResolved $rmBackupPath
     }
@@ -257,18 +265,18 @@ Write-Host 'Reverting Requiem...' -ForegroundColor DarkRed
 
 if ($SkipExplorer -or -not $showIcons) {
     Write-Host '  -> desktop icons left as they are (-SkipExplorer or not hidden by apply.ps1)' -ForegroundColor DarkGray
-} elseif ($PSCmdlet.ShouldProcess('Desktop icons', 'Show')) {
+} elseif ($PSCmdlet.ShouldProcess('Desktop icons', 'Show') -or (Set-Declined)) {
     & (Join-Path $Root 'toggle-desktop-icons.ps1') -Show
 }
 
 if ($SkipRainmeterProcess) {
     Write-Host '  -> Rainmeter process left alone (-SkipRainmeterProcess)' -ForegroundColor DarkGray
-} elseif ($PSCmdlet.ShouldProcess('Rainmeter', 'Stop process')) {
+} elseif ($PSCmdlet.ShouldProcess('Rainmeter', 'Stop process') -or (Set-Declined)) {
     @(Get-Process Rainmeter -ErrorAction SilentlyContinue) | Stop-Process -Force -Confirm:$false
     Start-Sleep -Seconds 1
 }
 
-if ($iniNeedsRestore -and $PSCmdlet.ShouldProcess($RmIni, 'Remove the Requiem layout and load the previous skins again')) {
+if ($iniNeedsRestore -and ($PSCmdlet.ShouldProcess($RmIni, 'Remove the Requiem layout and load the previous skins again') -or (Set-Declined))) {
     if (Test-Path $RmIni) {
         Copy-Item $RmIni $prerevertIni -Confirm:$false
         Write-Host "  -> safety copy of current Rainmeter.ini: $prerevertIni" -ForegroundColor DarkGray
@@ -289,15 +297,15 @@ if ($iniNeedsRestore -and $PSCmdlet.ShouldProcess($RmIni, 'Remove the Requiem la
 
 if ($skinUserModified) {
     Write-Host "  -> SKIPPED skin $skinFile : content matches no generated Requiem skin (changed by user) - left unchanged" -ForegroundColor DarkYellow
-} elseif ($skinAction -eq 'restore' -and $skinNeedsRestore -and $PSCmdlet.ShouldProcess($skinFile, "Restore skin backup $(Split-Path $skinBackupPath -Leaf)")) {
+} elseif ($skinAction -eq 'restore' -and $skinNeedsRestore -and ($PSCmdlet.ShouldProcess($skinFile, "Restore skin backup $(Split-Path $skinBackupPath -Leaf)") -or (Set-Declined))) {
     Copy-Item $skinFile $prerevertSkin -Confirm:$false
     Copy-Item $skinBackupPath $skinFile -Force -Confirm:$false
     Write-Host "  -> restored skin from $(Split-Path $skinBackupPath -Leaf) (safety copy: $prerevertSkin)"
-} elseif ($skinAction -eq 'restore') {
+} elseif ($skinAction -eq 'restore' -and -not $skinNeedsRestore) {
     Write-Host '  -> skin already matches its backup' -ForegroundColor DarkGray
 } elseif ($skinAction -eq 'keep') {
     Write-Host '  -> skin existed before apply with identical content - left in place' -ForegroundColor DarkGray
-} elseif ($skinAction -eq 'remove' -and $PSCmdlet.ShouldProcess($skinFile, 'Remove generated skin file')) {
+} elseif ($skinAction -eq 'remove' -and ($PSCmdlet.ShouldProcess($skinFile, 'Remove generated skin file') -or (Set-Declined))) {
     Copy-Item $skinFile $prerevertSkin -Confirm:$false
     Remove-Item $skinFile -Confirm:$false
     Write-Host "  -> removed generated skin $skinFile (safety copy: $prerevertSkin)"
@@ -320,7 +328,7 @@ foreach ($art in $artifacts) {
         Write-Host "  -> SKIPPED $($art.Label) file $($art.Path) : changed by user - left unchanged" -ForegroundColor DarkYellow
         continue
     }
-    if ($PSCmdlet.ShouldProcess($art.Path, "Remove generated $($art.Label) file")) {
+    if ($PSCmdlet.ShouldProcess($art.Path, "Remove generated $($art.Label) file") -or (Set-Declined)) {
         $artSafety = New-UniqueBackupPath "$($art.Path).requiem-prerevert-$NowStamp.bak"
         Copy-Item $art.Path $artSafety -Confirm:$false
         Remove-Item $art.Path -Confirm:$false
@@ -334,7 +342,7 @@ if ($autostartUserModified) {
     Write-Host "  -> autostart shortcut: hash unavailable - skipped" -ForegroundColor DarkGray
 } elseif ($autostartExists -and $autostartExistedBefore) {
     Write-Host '  -> autostart shortcut existed before apply.ps1 - kept' -ForegroundColor DarkGray
-} elseif ($autostartExists -and $autostartProven -and $PSCmdlet.ShouldProcess($autostartPathResolved, 'Remove autostart shortcut')) {
+} elseif ($autostartExists -and $autostartProven -and ($PSCmdlet.ShouldProcess($autostartPathResolved, 'Remove autostart shortcut') -or (Set-Declined))) {
     $lnkSafety = New-UniqueBackupPath (Join-Path $RmDir "Rainmeter.lnk.requiem-prerevert-$NowStamp.bak")
     Copy-Item $autostartPathResolved $lnkSafety -Confirm:$false
     Remove-Item $autostartPathResolved -Confirm:$false
@@ -343,13 +351,17 @@ if ($autostartUserModified) {
     Write-Host '  -> autostart shortcut: not present' -ForegroundColor DarkGray
 }
 
-if ($state) {
+if ($script:declined -and -not $WhatIfPreference) {
+    # Not recorded as reverted: the protocol still holds the original state for the remaining steps.
+    Write-Host '  -> some steps were declined; run revert.ps1 again to undo the rest' -ForegroundColor DarkYellow
+} elseif ($state) {
     $state.RevertedUtc = Get-Date -Format 'yyyy-MM-ddTHH:mm:ss'
-    if ($PSCmdlet.ShouldProcess($StatePath, 'Record revert in state protocol')) {
+    if ($PSCmdlet.ShouldProcess($StatePath, 'Record revert in state protocol') -or (Set-Declined)) {
         [System.IO.File]::WriteAllText($StatePath, (($state | ConvertTo-Json -Depth 5) + "`n"), $utf8NoBom)
     }
 }
 
 Show-ManualSteps
 if ($WhatIfPreference) { Write-Host 'WhatIf: nothing was changed.' -ForegroundColor Green }
+elseif ($script:declined) { Write-Host 'Requiem partly reverted.' -ForegroundColor DarkYellow }
 else { Write-Host 'Requiem reverted.' -ForegroundColor Green }
