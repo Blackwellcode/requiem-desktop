@@ -9,6 +9,11 @@
 #   4. Missing backup: clear error, nothing is changed.
 #   5. Legacy install without state protocol: marker/hash based revert.
 #   6. Upgrade from 1.1.0: revert returns to the state before the first install.
+#   7. Skins added after apply stay; skins unloaded by apply are active again.
+#   8. Interrupted second install after a revert can be reverted.
+#   9. Reinstall from the package after a revert does not reuse old backups.
+#  10. Autostart shortcut of 1.1.0: ours is removed, a foreign one stays.
+#  11. A missing recorded backup is reported by apply.
 # ==============================================================================
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path $PSScriptRoot -Parent
@@ -95,6 +100,16 @@ function Invoke-RevertTree($Tree) {
     $scriptArgs = @('-RainmeterIniPath', $Tree.RmIni, '-SkinRootPath', $Tree.SkinRoot, '-StartupPath', $Tree.Startup,
               '-StatePath', $Tree.StatePath, '-SkipRainmeterProcess', '-SkipExplorer')
     return Invoke-Script 'revert.ps1' $scriptArgs
+}
+
+function Set-UnicodeText([string]$Path, [string]$Text) {
+    [System.IO.File]::WriteAllText($Path, $Text, [System.Text.Encoding]::Unicode)
+}
+
+function New-TestShortcut([string]$Path, [string]$Target) {
+    $sc = (New-Object -ComObject WScript.Shell).CreateShortcut($Path)
+    $sc.TargetPath = $Target
+    $sc.Save()
 }
 
 function Get-TextHash([string]$Path) {
@@ -202,6 +217,7 @@ try {
     $oldSkin = (Get-RequiemSkinText 'Ember') -replace '(?m)^Version=[^\r\n]*', 'Version=1.1.0' -replace '(?m)^Author=[^\r\n]*', 'Author=Someone' -replace 'requiem-desktop\.jpg', 'old-name.jpg'
     foreach ($case in 'revert only', 'apply then revert') {
         $t = New-FakeTree ('upgrade-' + ($case -replace ' ', '-'))
+        $legacyIni = "[Rainmeter]`r`nSkinPath=$($t.SkinRoot)`r`n`r`n[Other]`r`nActive=0`r`n`r`n[Requiem]`r`nActive=1`r`n"
         [System.IO.File]::WriteAllText($t.RmIni, $legacyIni, [System.Text.Encoding]::Unicode)
         [System.IO.File]::WriteAllText("$($t.RmIni).requiem-20200101_000000.bak", $t.OrigRmText, [System.Text.Encoding]::Unicode)
         [System.IO.File]::WriteAllText($t.SkinFile, $oldSkin, [System.Text.Encoding]::Unicode)
@@ -214,6 +230,75 @@ try {
         Assert-True (([System.IO.File]::ReadAllText($t.RmIni)) -eq $t.OrigRmText) "upgrade ($case): Rainmeter.ini as before the first install"
         Assert-True (-not (Test-Path (Split-Path $t.SkinFile))) "upgrade ($case): skin and its empty folder removed"
     }
+
+    # --- 7. Skins added after apply -------------------------------------------------
+    $t = New-FakeTree 'later-skin'
+    $r = Invoke-ApplyTree $t $null
+    Assert-True ($r.ExitCode -eq 0) "later skin: apply exit 0 ($($r.Output))"
+    Set-UnicodeText $t.RmIni ([System.IO.File]::ReadAllText($t.RmIni) + "`r`n[Later]`r`nActive=2`r`nWindowX=5`r`n")
+    $r = Invoke-RevertTree $t
+    $ini = [System.IO.File]::ReadAllText($t.RmIni)
+    Assert-True ($r.ExitCode -eq 0) "later skin: revert exit 0 ($($r.Output))"
+    Assert-True ($ini -match '\[Later\]\r\nActive=2\r\nWindowX=5') 'later skin: skin added after apply is kept'
+    Assert-True ($ini -match '\[Other\]\r\nActive=1') 'later skin: skin unloaded by apply is active again'
+    Assert-True ($ini -notmatch '\[Requiem\]') 'later skin: Requiem layout removed'
+    Assert-True ($r.Output -match 'later changes were kept') 'later skin: output says so'
+
+    # --- 8. Interrupted install after a revert ----------------------------------------
+    $t = New-FakeTree 'interrupted'
+    $r = Invoke-ApplyTree $t $null
+    $r = Invoke-RevertTree $t
+    $handle = [System.IO.File]::Open($t.TerminalPath, 'Create', 'ReadWrite', 'None')   # apply cannot write this file
+    try { $r = Invoke-ApplyTree $t 'Aurelia' } finally { $handle.Dispose() }
+    Remove-Item $t.TerminalPath -Force
+    Assert-True ($r.ExitCode -ne 0) 'interrupted: apply fails half-way'
+    Assert-True ((Get-TextHash $t.SkinFile) -eq (Get-RequiemHash (Get-RequiemSkinText 'Aurelia') ([System.Text.Encoding]::Unicode))) 'interrupted: skin was already replaced'
+    $r = Invoke-RevertTree $t
+    Assert-True ($r.ExitCode -eq 0 -and $r.Output -notmatch 'already reverted') "interrupted: revert runs ($($r.Output))"
+    Assert-True (([System.IO.File]::ReadAllText($t.SkinFile)) -eq $t.OrigSkinText) 'interrupted: prior skin restored'
+    Assert-True (([System.IO.File]::ReadAllText($t.RmIni)) -eq $t.OrigRmText) 'interrupted: Rainmeter.ini unchanged'
+
+    # --- 9. Package install after a revert: the current files are the prior state -------
+    $t = New-FakeTree 'reinstall'
+    $r = Invoke-ApplyTree $t $null
+    $r = Invoke-RevertTree $t
+    $packageIni = $t.OrigRmText + "`r`n[Newer]`r`nActive=1`r`n`r`n[Requiem]`r`nActive=1`r`nWindowX=77`r`n"
+    Set-UnicodeText $t.RmIni $packageIni
+    Set-UnicodeText $t.SkinFile (Get-RequiemSkinText 'Ember')
+    $r = Invoke-ApplyTree $t 'Nocturne'
+    Assert-True ($r.ExitCode -eq 0) "reinstall: apply exit 0 ($($r.Output))"
+    $r = Invoke-RevertTree $t
+    Assert-True ($r.ExitCode -eq 0) "reinstall: revert exit 0 ($($r.Output))"
+    Assert-True (([System.IO.File]::ReadAllText($t.RmIni)) -eq $packageIni) 'reinstall: Rainmeter.ini as after the package install'
+    Assert-True ((Get-TextHash $t.SkinFile) -eq (Get-RequiemHash (Get-RequiemSkinText 'Ember') ([System.Text.Encoding]::Unicode))) 'reinstall: package skin restored, not the oldest backup'
+
+    # --- 10. Autostart shortcut of 1.1.0 ------------------------------------------------
+    foreach ($case in 'ours', 'foreign') {
+        foreach ($viaApply in $false, $true) {
+            $t = New-FakeTree "autostart-$case-$viaApply"
+            $stamp = if ($case -eq 'ours') { Get-Date -Format 'yyyyMMdd_HHmmss' } else { '20200101_000000' }
+            $legacyIni = "[Rainmeter]`r`nSkinPath=$($t.SkinRoot)`r`n`r`n[Other]`r`nActive=0`r`n`r`n[Requiem]`r`nActive=1`r`n"
+            Set-UnicodeText $t.RmIni $legacyIni
+            Set-UnicodeText "$($t.RmIni).requiem-$stamp.bak" $t.OrigRmText
+            Set-UnicodeText $t.SkinFile $oldSkin
+            New-TestShortcut $t.Lnk $t.RmExe
+            if ($viaApply) { $r = Invoke-ApplyTree $t $null; Assert-True ($r.ExitCode -eq 0) "autostart ($case): upgrade exit 0 ($($r.Output))" }
+            $r = Invoke-RevertTree $t
+            Assert-True ($r.ExitCode -eq 0) "autostart ($case, upgrade=$viaApply): revert exit 0 ($($r.Output))"
+            Assert-True ((Test-Path $t.Lnk) -eq ($case -eq 'foreign')) "autostart ($case, upgrade=$viaApply): shortcut $(if ($case -eq 'ours') { 'removed' } else { 'kept' })"
+        }
+    }
+
+    # --- 11. Recorded backup missing on the next apply -----------------------------------
+    $t = New-FakeTree 'warn-backup'
+    $r = Invoke-ApplyTree $t $null
+    $st = Get-Content -Raw -Encoding UTF8 $t.StatePath | ConvertFrom-Json
+    Assert-True (Test-Path (Join-Path $t.RmDir $st.RainmeterIniBackup)) 'warn: protocol names an existing backup'
+    Assert-True ($st.DesktopIconsHidden -eq $false) 'warn: -SkipExplorer records that the icons were not hidden'
+    Remove-Item (Join-Path $t.RmDir $st.RainmeterIniBackup) -Force
+    Start-Sleep -Seconds 1   # a new time stamp, so the next backup gets another name
+    $r = Invoke-ApplyTree $t 'Aurelia'
+    Assert-True ($r.ExitCode -eq 0 -and $r.Output -match 'WARNING.*missing') "warn: apply reports the missing backup ($($r.Output))"
 } finally {
     if (Test-Path $TestBase) { Remove-Item $TestBase -Recurse -Force -ErrorAction SilentlyContinue }
     $parent = Split-Path $TestBase -Parent

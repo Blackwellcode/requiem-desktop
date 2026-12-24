@@ -19,9 +19,10 @@
 # A different Requiem.ini in the skin folder is backed up to the same place.
 #
 # A state protocol (requiem-state.json next to Rainmeter.ini) records the
-# prior state of the first run (backups, whether the skin and the autostart
-# shortcut existed before, hashes of everything written). revert.ps1 uses
-# it to undo exactly what was installed here. Generated prompt, Terminal
+# prior state of the first run (backups, unloaded skins, whether the skin and
+# the autostart shortcut existed before, whether the desktop icons were
+# visible, hashes of everything written). It is written before the first
+# change, so revert.ps1 can also undo a run that was interrupted. Generated prompt, Terminal
 # and Windhawk files are written next to Rainmeter.ini as well
 # (requiem-prompt.ps1, blackwell-requiem.json, taskbar-styler-requiem.yaml);
 # merge/select them as described in README.md.
@@ -58,6 +59,7 @@ $SkinSrc = Join-Path $Root 'rainmeter\Requiem\Requiem.ini'
 $RmIni   = if ($RainmeterIniPath) { $RainmeterIniPath } else { Join-Path $env:APPDATA 'Rainmeter\Rainmeter.ini' }
 
 . (Join-Path $Root 'palette.ps1')
+. (Join-Path $Root 'rainmeter-ini.ps1')
 $AccentInfo = Get-RequiemAccent $Accent
 
 if ($X -notmatch '^\d+(\.\d+)?%?$' -or $Y -notmatch '^\d+(\.\d+)?%?$') {
@@ -154,10 +156,15 @@ if (Test-Path $StatePath) {
     try { $priorState = Get-Content -Raw -Encoding UTF8 $StatePath | ConvertFrom-Json }
     catch { throw "State protocol is unreadable: $StatePath ($($_.Exception.Message)). It records the state before the first install; repair it, or delete it to start a new one." }
 }
-if ($priorState -and (Get-StateValue $priorState 'RevertedUtc' $null)) { $priorState = $null }
+$revertedBefore = [bool]($priorState -and (Get-StateValue $priorState 'RevertedUtc' $null))
+if ($revertedBefore) { $priorState = $null }
 
 # Rainmeter rewrites Rainmeter.ini on exit, so it must not run while we edit it
-if (-not $SkipRainmeterProcess -and $PSCmdlet.ShouldProcess('Rainmeter', 'Stop process')) { Stop-Rainmeter }
+$stoppedRainmeter = $false
+if (-not $SkipRainmeterProcess -and $PSCmdlet.ShouldProcess('Rainmeter', 'Stop process')) {
+    $stoppedRainmeter = [bool](Get-Process Rainmeter -ErrorAction SilentlyContinue)
+    Stop-Rainmeter
+}
 
 $lines = Get-Content $RmIni -Encoding Unicode
 
@@ -196,9 +203,23 @@ $skinBackupDefault = if ($skinBackupPlanned) { Split-Path $skinBackupPlanned -Le
 
 # Upgrade from a release without state protocol: Requiem is already in place, so the
 # state before the first install is in the oldest backups, not in the current files.
-if (-not $priorState -and ($lines -contains "[$Config]")) {
+# After a revert those old backups are history: the current files are the prior state then.
+$unloaded = [ordered]@{}
+$autostartDefault = Test-Path $autostartPathResolved
+$iconsVisibleNow = (-not $SkipExplorer) -and ((& (Join-Path $Root 'toggle-desktop-icons.ps1') -Query) -eq 1)
+$iconsHiddenDefault = $iconsVisibleNow
+$legacyAutostart = $false
+if (-not $priorState -and -not $revertedBefore -and ($lines -contains "[$Config]")) {
     $oldestRm = Get-ChildItem "$RmIni.requiem-[0-9]*.bak" -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -First 1
-    if ($oldestRm) { $rmBackupDefault = $oldestRm.Name }
+    if ($oldestRm) {
+        $rmBackupDefault = $oldestRm.Name
+        $activeNow = Get-RainmeterActiveSkin $lines
+        $activeThen = Get-RainmeterActiveSkin (Get-Content $oldestRm.FullName -Encoding Unicode)
+        foreach ($name in $activeThen.Keys) { if (-not $activeNow.Contains($name)) { $unloaded[$name] = $activeThen[$name] } }
+        $legacyAutostart = Test-LegacyAutostart $autostartPathResolved $oldestRm.Name
+        if ($legacyAutostart) { $autostartDefault = $false }
+        $iconsHiddenDefault = $true
+    }
     $oldestSkin = Get-ChildItem (Join-Path $StateDir 'Requiem.ini.requiem-[0-9]*.bak') -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -First 1
     if ($oldestSkin) {
         $skinBackupDefault = $oldestSkin.Name
@@ -210,18 +231,68 @@ if (-not $priorState -and ($lines -contains "[$Config]")) {
 }
 $skinBackupRecorded = Get-StateValue $priorState 'SkinBackup' $skinBackupDefault
 $rmBackupRecorded = Get-StateValue $priorState 'RainmeterIniBackup' $rmBackupDefault
-$autostartExistedBefore = [bool](Get-StateValue $priorState 'AutostartExistedBefore' (Test-Path $autostartPathResolved))
-$iconsHiddenPlanned = [bool]((Get-StateValue $priorState 'DesktopIconsHidden' $false) -or (-not $SkipExplorer))
+$autostartExistedBefore = [bool](Get-StateValue $priorState 'AutostartExistedBefore' $autostartDefault)
+$iconsHiddenPlanned = [bool]((Get-StateValue $priorState 'DesktopIconsHidden' $false) -or $iconsHiddenDefault)
+foreach ($entry in @(Get-StateValue $priorState 'UnloadedSkins' @())) { if ($entry) { $unloaded[[string]$entry.Section] = [string]$entry.Active } }
+if (-not $KeepOtherSkins) {
+    $activeNow = Get-RainmeterActiveSkin $lines
+    foreach ($name in $activeNow.Keys) { if (-not $unloaded.Contains($name)) { $unloaded[$name] = $activeNow[$name] } }
+}
+if ($priorState) {
+    foreach ($name in $rmBackupRecorded, $skinBackupRecorded) {
+        if ($name -and -not (Test-Path (Join-Path $StateDir $name))) {
+            Write-Host "  -> WARNING: the backup of your original state is missing: $(Join-Path $StateDir $name). revert.ps1 will refuse to run until you put it back." -ForegroundColor Yellow
+        }
+    }
+}
 $appliedUtc = Get-StateValue $priorState 'AppliedUtc' (Get-Date -Format 'yyyy-MM-ddTHH:mm:ss')
+
+# --- Backups and state protocol (before the first change) ---------------------
+$backup = $plannedRmBackup
+$stateData = [ordered]@{
+    Version                 = '1.2.0'
+    Accent                  = $AccentInfo.Name
+    AppliedUtc              = $appliedUtc
+    RainmeterExe            = $RmExe
+    RainmeterIni            = $RmIni
+    RainmeterIniBackup      = $rmBackupRecorded
+    UnloadedSkins           = @($unloaded.Keys | ForEach-Object { [ordered]@{ Section = $_; Active = $unloaded[$_] } })
+    SkinRoot                = $SkinRoot
+    SkinFile                = $skinFile
+    SkinExistedBefore       = $skinExistedBefore
+    SkinBackup              = $skinBackupRecorded
+    DeployedSkinHash        = Get-RequiemHash $skinContent ([System.Text.Encoding]::Unicode)
+    PromptPath              = $PromptPath
+    PromptHash              = Get-RequiemHash $promptContent $utf8NoBom
+    TerminalPath            = $TerminalPath
+    TerminalHash            = Get-RequiemHash $terminalContent $utf8NoBom
+    WindhawkPath            = $WindhawkPath
+    WindhawkHash            = Get-RequiemHash $windhawkContent $utf8NoBom
+    AutostartPath           = $autostartPathResolved
+    AutostartExistedBefore  = $autostartExistedBefore
+    AutostartHash           = $(if ($legacyAutostart) { Get-RequiemFileHash $autostartPathResolved } else { Get-StateValue $priorState 'AutostartHash' $null })
+    DesktopIconsHidden      = $iconsHiddenPlanned
+    RevertedUtc             = $null
+}
+if ($PSCmdlet.ShouldProcess($StatePath, "Back up Rainmeter.ini to $backup and write the state protocol")) {
+    Copy-Item $RmIni $backup -Confirm:$false
+    Write-Host "  -> backup: $backup" -ForegroundColor DarkGray
+    if ($skinBackupPlanned) {
+        Copy-Item $skinFile $skinBackupPlanned -Confirm:$false
+        Write-Host "  -> backup: $skinBackupPlanned" -ForegroundColor DarkGray
+    }
+    [System.IO.File]::WriteAllText($StatePath, (($stateData | ConvertTo-Json -Depth 5) + "`n"), $utf8NoBom)
+    Write-Host "  -> state protocol: $StatePath" -ForegroundColor DarkGray
+} elseif (-not $WhatIfPreference) {
+    Write-Host 'Stopped: without the backup and the state protocol nothing is changed.' -ForegroundColor DarkYellow
+    if ($stoppedRainmeter -and $PSCmdlet.ShouldProcess($RmExe, 'Start Rainmeter again')) { Start-Process $RmExe }
+    return
+}
 
 # --- 2. Deploy skin (UTF-16 LE, required by Rainmeter for non-ASCII) -----------
 Write-Host "[2/5] Deploying skin to $SkinRoot\$Config ..." -ForegroundColor DarkRed
 if ($PSCmdlet.ShouldProcess($skinFile, 'Write skin (UTF-16 LE)')) {
     New-Item -ItemType Directory -Force $skinDir -Confirm:$false | Out-Null
-    if ($skinBackupPlanned) {
-        Copy-Item $skinFile $skinBackupPlanned -Confirm:$false
-        Write-Host "  -> backup: $skinBackupPlanned" -ForegroundColor DarkGray
-    }
     [System.IO.File]::WriteAllText($skinFile, $skinContent, [System.Text.Encoding]::Unicode)
 }
 
@@ -262,9 +333,8 @@ if ($PSCmdlet.ShouldProcess($WindhawkPath, 'Write Windhawk theme file')) {
     }
 }
 
-# --- 3. Write layout into Rainmeter.ini (with backup) -------------------------
+# --- 3. Write layout into Rainmeter.ini (backup written above) ----------------
 Write-Host '[3/5] Writing Rainmeter layout...' -ForegroundColor DarkRed
-$backup = $plannedRmBackup
 
 $out = New-Object System.Collections.Generic.List[string]
 $section = ''
@@ -286,8 +356,6 @@ $out.Add('SnapEdges=0')
 $out.Add('KeepOnScreen=1')
 $out.Add('AlwaysOnTop=-2')
 if ($PSCmdlet.ShouldProcess($RmIni, "Write layout [$Config] (backup: $backup)")) {
-    Copy-Item $RmIni $backup -Confirm:$false
-    Write-Host "  -> backup: $backup" -ForegroundColor DarkGray
     [System.IO.File]::WriteAllLines($RmIni, $out, [System.Text.Encoding]::Unicode)
 }
 
@@ -311,6 +379,7 @@ if (-not $NoAutostart) {
         $sc.TargetPath = $RmExe
         $sc.WorkingDirectory = Split-Path $RmExe
         $sc.Save()
+        $stateData.AutostartHash = Get-RequiemFileHash $lnk
         Write-Host "  -> autostart created: $lnk" -ForegroundColor DarkGray
     }
 }
@@ -323,35 +392,9 @@ if ($SkipExplorer) {
     & (Join-Path $Root 'toggle-desktop-icons.ps1')
 }
 
-# --- State protocol (prior state of the first run + hashes of this run) -----
-$autostartHashNow = if (Test-Path $autostartPathResolved) { Get-RequiemFileHash $autostartPathResolved } else { $null }
-$stateData = [ordered]@{
-    Version                 = '1.2.0'
-    Accent                  = $AccentInfo.Name
-    AppliedUtc              = $appliedUtc
-    RainmeterExe            = $RmExe
-    RainmeterIni            = $RmIni
-    RainmeterIniBackup      = $rmBackupRecorded
-    SkinRoot                = $SkinRoot
-    SkinFile                = $skinFile
-    SkinExistedBefore       = $skinExistedBefore
-    SkinBackup              = $skinBackupRecorded
-    DeployedSkinHash        = Get-RequiemHash $skinContent ([System.Text.Encoding]::Unicode)
-    PromptPath              = $PromptPath
-    PromptHash              = Get-RequiemHash $promptContent $utf8NoBom
-    TerminalPath            = $TerminalPath
-    TerminalHash            = Get-RequiemHash $terminalContent $utf8NoBom
-    WindhawkPath            = $WindhawkPath
-    WindhawkHash            = Get-RequiemHash $windhawkContent $utf8NoBom
-    AutostartPath           = $autostartPathResolved
-    AutostartExistedBefore  = $autostartExistedBefore
-    AutostartHash           = $autostartHashNow
-    DesktopIconsHidden      = $iconsHiddenPlanned
-    RevertedUtc             = $null
-}
-if ($PSCmdlet.ShouldProcess($StatePath, 'Write Requiem state protocol')) {
+# --- State protocol again, now with the hash of the new shortcut --------------
+if ($PSCmdlet.ShouldProcess($StatePath, 'Update the state protocol')) {
     [System.IO.File]::WriteAllText($StatePath, (($stateData | ConvertTo-Json -Depth 5) + "`n"), $utf8NoBom)
-    Write-Host "  -> state protocol: $StatePath" -ForegroundColor DarkGray
 }
 
 if ($WhatIfPreference) { Write-Host 'WhatIf: nothing was changed.' -ForegroundColor Green }

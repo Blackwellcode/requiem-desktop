@@ -1,8 +1,10 @@
 # ==============================================================================
 # Requiem - undo what apply.ps1 set up.
 #
-# Restores Rainmeter.ini and a previously replaced Requiem.ini from the
-# backups apply.ps1 wrote (protocol: requiem-state.json next to Rainmeter.ini),
+# Takes the Requiem layout out of Rainmeter.ini and loads the skins again that
+# apply.ps1 unloaded; skins and positions set up since then stay. Restores a
+# previously replaced Requiem.ini from its backup (protocol:
+# requiem-state.json next to Rainmeter.ini),
 # removes the deployed skin, the generated prompt/Terminal/Windhawk files
 # and the autostart shortcut apply.ps1 created, and shows the desktop icons
 # again. Rainmeter is stopped while Rainmeter.ini is edited (it rewrites the
@@ -14,7 +16,8 @@
 #     Author lines are ignored, so earlier releases count) or the hash recorded in the
 #     state protocol, generated files must match their
 #     recorded hash, and the autostart shortcut must match its recorded hash
-#     (legacy installs without a protocol: target must be Rainmeter.exe).
+#     (legacy installs without a protocol: it must start Rainmeter.exe and
+#     must have been created together with the first backup).
 #   - Files changed by the user after apply keep their content and are
 #     reported as skipped.
 #   - Before every overwrite or removal a safety copy (*.requiem-prerevert-*.bak)
@@ -49,6 +52,7 @@ $ErrorActionPreference = 'Stop'
 $Root = $PSScriptRoot
 $RmIni = if ($RainmeterIniPath) { $RainmeterIniPath } else { Join-Path $env:APPDATA 'Rainmeter\Rainmeter.ini' }
 . (Join-Path $Root 'palette.ps1')
+. (Join-Path $Root 'rainmeter-ini.ps1')
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 function New-UniqueBackupPath {
@@ -164,10 +168,11 @@ if ($skinBackupRecorded) {
 $skinExists = Test-Path $skinFile
 $skinHashNow = if ($skinExists) { Get-RequiemFileHash $skinFile } else { $null }
 $skinProven = $skinExists -and $skinHashNow -and (((Get-StateValue $state 'DeployedSkinHash' $null) -eq $skinHashNow) -or (Test-RequiemSkinText ([System.IO.File]::ReadAllText($skinFile))))
-$skinUserModified = $skinExists -and $skinHashNow -and (-not $skinProven)
+$skinIsBackup = [bool]($skinExists -and $skinBackupPath -and (Test-Path $skinBackupPath) -and ((Get-RequiemFileHash $skinBackupPath) -eq $skinHashNow))
+$skinUserModified = $skinExists -and $skinHashNow -and (-not $skinProven) -and (-not $skinIsBackup)
 $skinAction = 'none'
 $skinNeedsRestore = $false
-if ($skinProven) {
+if ($skinProven -or ($state -and $skinIsBackup)) {
     if ($skinBackupPath -and (Test-Path $skinBackupPath)) {
         $skinAction = 'restore'
         $skinBackupHash = Get-RequiemFileHash $skinBackupPath
@@ -198,23 +203,33 @@ if ($autostartExists -and -not $autostartExistedBefore) {
         $autostartHashNow = Get-RequiemFileHash $autostartPathResolved
         if ($null -eq $autostartHashNow) { $autostartHashUnreadable = $true }
         else { $autostartProven = ($autostartHashNow -eq $recordedHash.ToLowerInvariant()) }
-    } elseif (-not $state) {
-        try {
-            $shell = New-Object -ComObject WScript.Shell
-            $target = $shell.CreateShortcut($autostartPathResolved).TargetPath
-            $autostartProven = [bool]($target -and ((Split-Path $target -Leaf) -eq 'Rainmeter.exe'))
-        } catch { $autostartProven = $false }
+    } elseif ($state) {
+        # apply.ps1 was interrupted after creating the shortcut: none existed before, so the target decides.
+        $autostartProven = Test-RainmeterShortcut $autostartPathResolved
+    } else {
+        $autostartProven = Test-LegacyAutostart $autostartPathResolved $rmBackupPath
     }
     if (-not $autostartProven -and -not $autostartHashUnreadable) { $autostartUserModified = $true }
 }
 
 $iniNeedsRestore = $false
+$iniIsOriginal = $true
+$revertedLines = @()
 if ($rmBackupPath -and (Test-Path $rmBackupPath)) {
     if (-not (Test-Path $RmIni)) { $iniNeedsRestore = $true }
     else {
-        $rmIniHash = Get-RequiemFileHash $RmIni
-        $rmBackupHash = Get-RequiemFileHash $rmBackupPath
-        $iniNeedsRestore = ($null -ne $rmIniHash -and $null -ne $rmBackupHash -and ($rmIniHash -ne $rmBackupHash))
+        $currentLines = @(Get-Content $RmIni -Encoding Unicode)
+        $backupLines = @(Get-Content $rmBackupPath -Encoding Unicode)
+        if ($state) {
+            $unloaded = [ordered]@{}
+            foreach ($entry in @(Get-StateValue $state 'UnloadedSkins' @())) { if ($entry) { $unloaded[[string]$entry.Section] = [string]$entry.Active } }
+        } else {
+            $unloaded = Get-RainmeterActiveSkin $backupLines
+        }
+        $revertedLines = Get-RevertedRainmeterLine $currentLines $backupLines $unloaded
+        $iniNeedsRestore = (($revertedLines -join "`n") -cne (($currentLines -join "`n").TrimEnd("`n")))
+        # Nothing else changed since apply.ps1: put the original file back byte for byte.
+        $iniIsOriginal = (($revertedLines -join "`n") -ceq (($backupLines -join "`n").TrimEnd("`n")))
     }
 }
 $showIcons = if ($state) { [bool](Get-StateValue $state 'DesktopIconsHidden' $true) } else { $true }
@@ -253,15 +268,21 @@ if ($SkipRainmeterProcess) {
     Start-Sleep -Seconds 1
 }
 
-if ($iniNeedsRestore -and $PSCmdlet.ShouldProcess($RmIni, "Restore backup $(Split-Path $rmBackupPath -Leaf)")) {
+if ($iniNeedsRestore -and $PSCmdlet.ShouldProcess($RmIni, 'Remove the Requiem layout and load the previous skins again')) {
     if (Test-Path $RmIni) {
         Copy-Item $RmIni $prerevertIni -Confirm:$false
         Write-Host "  -> safety copy of current Rainmeter.ini: $prerevertIni" -ForegroundColor DarkGray
     } else {
         New-Item -ItemType Directory -Force $RmDir -Confirm:$false | Out-Null
     }
-    Copy-Item $rmBackupPath $RmIni -Force -Confirm:$false
-    Write-Host "  -> restored Rainmeter.ini from $(Split-Path $rmBackupPath -Leaf)"
+    if ($iniIsOriginal) {
+        Copy-Item $rmBackupPath $RmIni -Force -Confirm:$false
+        Write-Host "  -> restored Rainmeter.ini from $(Split-Path $rmBackupPath -Leaf)"
+    } else {
+        [System.IO.File]::WriteAllLines($RmIni, [string[]]$revertedLines, [System.Text.Encoding]::Unicode)
+        Write-Host '  -> Rainmeter.ini: Requiem layout removed, previous skins active again; your later changes were kept'
+        Write-Host "     (the complete file from before apply.ps1 is $rmBackupPath)" -ForegroundColor DarkGray
+    }
 } elseif (-not $iniNeedsRestore) {
     Write-Host '  -> Rainmeter.ini: nothing to restore (already matches the backup, or no Requiem layout present)' -ForegroundColor DarkGray
 }
