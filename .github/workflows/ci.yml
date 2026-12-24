@@ -22,6 +22,10 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Static checks (parser, apply.ps1 -WhatIf contract, link hosts)
         run: ./tests/Test-Static.ps1
+      - name: Revert tests (fake folder tree)
+        run: ./tests/Test-Revert.ps1
+      - name: Accent variant tests (contrast, byte-identical default)
+        run: ./tests/Test-Variants.ps1
       - name: Build package
         run: |
           ./build.ps1
