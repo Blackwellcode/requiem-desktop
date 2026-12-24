@@ -359,7 +359,10 @@ try {
     [System.IO.File]::WriteAllText($answers, ("n`r`n" * 20))
     $command = '"{0}" -NoProfile -File "{1}" -RainmeterIniPath "{2}" -SkinRootPath "{3}" -StartupPath "{4}" -StatePath "{5}" -SkipRainmeterProcess -SkipExplorer -Confirm < "{6}"' -f
         $Exe, (Join-Path $Root 'revert.ps1'), $t.RmIni, $t.SkinRoot, $t.Startup, $t.StatePath, $answers
-    $declinedOut = (& $env:ComSpec /d /s /c "`"$command`"" 2>&1 | Out-String)
+    # A batch file instead of cmd /c "...": PowerShell 5.1 and 7 quote native arguments differently.
+    $batch = Join-Path $t.Dir 'declined.cmd'
+    [System.IO.File]::WriteAllText($batch, "@$command`r`n")
+    $declinedOut = (& $batch 2>&1 | Out-String)
     Assert-True ($LASTEXITCODE -eq 0 -and $declinedOut -match 'steps were declined') "declined: revert says that steps are left ($declinedOut)"
     $st = Get-Content -Raw -Encoding UTF8 $t.StatePath | ConvertFrom-Json
     Assert-True (-not $st.RevertedUtc) 'declined: revert is not recorded as done'
