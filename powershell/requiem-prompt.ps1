@@ -19,6 +19,7 @@ function script:RqColor([int]$r, [int]$g, [int]$b) { "$script:RqEsc[38;2;$r;$g;$
 
 function global:prompt {
     $ok    = $?
+    $code  = $global:LASTEXITCODE   # git below overwrites it
     $e     = $script:RqEsc
     $reset = "$e[0m"
     $ember  = RqColor 192 62 69
@@ -42,5 +43,6 @@ function global:prompt {
     $arrowColor = if ($ok) { $ember } else { $fail }
 
     $host.UI.RawUI.WindowTitle = "Requiem  $path"
+    $global:LASTEXITCODE = $code
     "`n$crossColor$script:RqCross$reset $text$path$reset$branch`n$arrowColor$script:RqArrow$reset "
 }

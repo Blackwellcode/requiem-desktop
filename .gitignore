@@ -7,3 +7,6 @@ dist/
 
 # Generated preview
 icons/requiem_32_preview.png
+
+# Local test trees (removed by the tests themselves)
+.test-tmp/

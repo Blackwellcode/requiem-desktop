@@ -1,5 +1,5 @@
 {
-    "$comment": "Merge 'scheme' into settings.json > schemes and 'theme' into settings.json > themes. Then set \"theme\": \"Blackwell Requiem\" and profiles.defaults.colorScheme = \"Blackwell Requiem\".",
+    "$comment": "Merge 'scheme' into settings.json > schemes and 'theme' into settings.json > themes. Then set \"theme\": \"Blackwell Requiem\" and merge 'profileDefaults' into profiles.defaults, replacing <path-to-repo>.",
     "scheme": {
         "name": "Blackwell Requiem",
         "background": "#0A0303",

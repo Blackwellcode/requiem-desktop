@@ -1,0 +1,1 @@
+The wallpaper in this folder was created with an AI image generator and carries the matching C2PA content credentials. It is not covered by the MIT License of this repository. You may use it as your own desktop background together with this theme.

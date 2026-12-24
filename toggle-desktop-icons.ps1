@@ -1,7 +1,7 @@
 # Hides or shows the desktop icons without restarting Explorer.
-#   (default) : hide     -Show : show
+#   (default) : hide     -Show : show     -Query : change nothing, return 1 (visible), 0 (hidden) or -1 (no desktop)
 # Mechanism: WM_COMMAND 0x7402 to SHELLDLL_DefView (same as desktop context menu > View > Show desktop icons).
-param([switch]$Show)
+param([switch]$Show, [switch]$Query)
 $ErrorActionPreference = 'Stop'
 
 Add-Type -TypeDefinition @"
@@ -39,6 +39,8 @@ public static class DeskIcons {
     }
 }
 "@
+
+if ($Query) { return [DeskIcons]::State() }
 
 $want = if ($Show) { 1 } else { 0 }
 $state = [DeskIcons]::State()

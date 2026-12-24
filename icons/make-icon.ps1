@@ -1,5 +1,5 @@
 # Erzeugt das Requiem-Icon (Heiligenschein + Glutkreuz) als PNG.
-# Aufruf: & F:\aktiv\desktop-requiem\icons\make-icon.ps1
+# Usage: & .\icons\make-icon.ps1 (from the repository root)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 
