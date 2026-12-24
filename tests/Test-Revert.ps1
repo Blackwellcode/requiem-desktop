@@ -330,6 +330,18 @@ try {
     $r = Invoke-RevertTree $t
     Assert-True ($r.ExitCode -eq 0 -and (Test-Path $t.Lnk)) "interrupted, no autostart: shortcut made by the user is kept ($($r.Output))"
 
+    # The shortcut cannot be written (startup folder missing): one made by the user later is kept.
+    $t = New-FakeTree 'save-failed'
+    Remove-Item $t.Startup -Recurse -Force
+    $r = Invoke-ApplyTree $t $null
+    Assert-True ($r.ExitCode -ne 0) 'save failed: apply reports the error'
+    $st = Get-Content -Raw -Encoding UTF8 $t.StatePath | ConvertFrom-Json
+    Assert-True (-not $st.AutostartPlanned) 'save failed: no shortcut recorded as planned'
+    New-Item -ItemType Directory -Path $t.Startup | Out-Null
+    New-TestShortcut $t.Lnk $t.RmExe
+    $r = Invoke-RevertTree $t
+    Assert-True ($r.ExitCode -eq 0 -and (Test-Path $t.Lnk)) "save failed: shortcut made by the user is kept ($($r.Output))"
+
     # Interrupted between writing the shortcut and recording its hash: the shortcut is ours.
     $t = New-FakeTree 'interrupted-hash'
     $r = Invoke-ApplyTree $t $null

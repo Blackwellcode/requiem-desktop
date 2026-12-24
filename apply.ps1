@@ -384,7 +384,15 @@ if (-not $NoAutostart) {
         $sc.WorkingDirectory = Split-Path $RmExe
         $stateData.AutostartPlanned = $true
         [System.IO.File]::WriteAllText($StatePath, (($stateData | ConvertTo-Json -Depth 5) + "`n"), $utf8NoBom)
-        $sc.Save()
+        try {
+            $sc.Save()
+        } finally {
+            # Nothing was created: a shortcut the user adds later must not count as ours.
+            if (-not (Test-Path $lnk)) {
+                $stateData.AutostartPlanned = $false
+                [System.IO.File]::WriteAllText($StatePath, (($stateData | ConvertTo-Json -Depth 5) + "`n"), $utf8NoBom)
+            }
+        }
         $stateData.AutostartHash = Get-RequiemFileHash $lnk
         [System.IO.File]::WriteAllText($StatePath, (($stateData | ConvertTo-Json -Depth 5) + "`n"), $utf8NoBom)
         Write-Host "  -> autostart created: $lnk" -ForegroundColor DarkGray
