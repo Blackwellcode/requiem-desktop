@@ -140,6 +140,12 @@ An `.rmskin` is a zip archive with a 16-byte footer: the zip length as unsigned 
 - Windhawk mods can break after Windows feature updates; disable or update the mod if the taskbar misbehaves.
 - The wallpaper is 1376×768 and is upscaled on high-resolution and ultrawide monitors.
 
+## Support
+
+Requiem is free. If it stays on your desktop, you can support further work on it:
+
+<a href="https://buymeacoffee.com/blackwellcode"><img src="https://img.shields.io/badge/Buy%20me%20a%20coffee-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=0d1117" alt="Buy me a coffee" height="44"></a>
+
 ## License
 
 Code and configuration: [MIT](LICENSE). The [wallpaper](wallpaper/LICENSE.md) (made with an AI image generator) and the [icon artwork](icons/LICENSE.md) are not covered by the MIT license.
